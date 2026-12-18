@@ -734,86 +734,51 @@
         </div>
     </div>
 
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-        import {
-            getFirestore,
-            collection,
-            addDoc,
-            serverTimestamp,
-            getDocs,
-            query,
-            where,
-            orderBy,
-            onSnapshot
-        } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
-        import {
-            getStorage,
-            ref as storageRef,
-            uploadBytes,
-            getDownloadURL
-        } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js";
+    <script>
+        const DIALOGIKA_OS_API_BASE = "https://os.dialogika.co/api/public/recruitment";
 
-        const firebaseConfig = {
-            apiKey: "AIzaSyDyzzEYbJkkl-N8snrQf14qvj8De4YliV0",
-            authDomain: "pre-dialogika.firebaseapp.com",
-            projectId: "pre-dialogika",
-            storageBucket: "pre-dialogika.firebasestorage.app",
-            messagingSenderId: "343771410480",
-            appId: "1:343771410480:web:32881c9868522090237df5",
-            measurementId: "G-SXN811P3N0"
-        };
-
-        const app = initializeApp(firebaseConfig);
-        const db = getFirestore(app);
-        const storage = getStorage(app);
-
-        async function uploadFileToStorage(file, folder) {
+        async function uploadRecruitmentFile(file, kind) {
             if (!file) return null;
-            const safeFolder = folder || "uploads";
-            const path = safeFolder + "/" + Date.now() + "-" + file.name;
-            const fileRef = storageRef(storage, path);
-            await uploadBytes(fileRef, file);
-            const url = await getDownloadURL(fileRef);
-            return url;
+            const formData = new FormData();
+            formData.append("track", "internship");
+            formData.append("kind", kind);
+            formData.append("file", file);
+
+            const res = await fetch(DIALOGIKA_OS_API_BASE + "/upload", {
+                method: "POST",
+                body: formData
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.url) {
+                throw new Error(data.error || "Gagal mengunggah dokumen.");
+            }
+            return data.url;
         }
 
-        window.db = db;
-        window.collection = collection;
-        window.addDoc = addDoc;
-        window.serverTimestamp = serverTimestamp;
-        window.storage = storage;
-        window.storageRef = storageRef;
-        window.uploadBytes = uploadBytes;
-        window.getDownloadURL = getDownloadURL;
-        window.uploadFileToStorage = uploadFileToStorage;
+        window.DIALOGIKA_OS_API_BASE = DIALOGIKA_OS_API_BASE;
+        window.uploadRecruitmentFile = uploadRecruitmentFile;
 
-        // Fetch internship positions from Firestore and populate dropdowns in real-time
-        function loadPositions() {
-            const q = query(
-                collection(db, "recruitment_positions")
-            );
-
-            onSnapshot(q, (snapshot) => {
-                const positions = snapshot.docs
-                    .map(ds => ({ id: ds.id, ...ds.data() }))
-                    .filter(p => {
-                        const cat = p.category;
-                        return Array.isArray(cat) ? cat.includes("internship") : cat === "internship";
-                    });
-                // Sort positions in memory by is_active first, then sort_order
-                positions.sort((a, b) => {
-                    if (a.is_active !== b.is_active) {
-                        return (b.is_active ? 1 : 0) - (a.is_active ? 1 : 0);
-                    }
-                    return (a.sort_order || 0) - (b.sort_order || 0);
+        // Fetch internship positions from Dialogika OS (dialogika-co) and populate dropdown
+        async function loadPositions() {
+            try {
+                const res = await fetch(DIALOGIKA_OS_API_BASE + "/positions?track=internship", {
+                    method: "GET"
                 });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.error || "HTTP " + res.status);
+                }
 
+                const positions = Array.isArray(data.positions) ? data.positions : [];
                 window.recruitmentPositions = positions;
                 window.recruitmentPositionsLoaded = true;
 
                 const wfhMap = new Map();
-                positions.forEach(p => wfhMap.set(p.name.toLowerCase(), !!p.wfh_eligible));
+                positions.forEach(p => {
+                    if (p && p.name) {
+                        wfhMap.set(String(p.name).toLowerCase(), !!p.wfh_eligible);
+                    }
+                });
                 window.wfhEligiblePositions = wfhMap;
 
                 const selectEl = document.getElementById("candidatePosition");
@@ -845,9 +810,9 @@
                 if (typeof updateWfhAvailability === "function") {
                     updateWfhAvailability();
                 }
-            }, (error) => {
-                console.error("Failed to load positions from Firestore", error);
-            });
+            } catch (error) {
+                console.error("Failed to load positions from Dialogika OS", error);
+            }
         }
 
         loadPositions();
@@ -1354,14 +1319,11 @@
         updateWfhAvailability();
 
         async function submitApplication() {
-            const db = window.db;
-            const collectionFn = window.collection;
-            const addDocFn = window.addDoc;
-            const serverTimestampFn = window.serverTimestamp;
-            const uploadFileToStorageFn = window.uploadFileToStorage;
+            const apiBase = window.DIALOGIKA_OS_API_BASE || "https://os.dialogika.co/api/public/recruitment";
+            const uploadFn = window.uploadRecruitmentFile;
 
-            if (!db || !collectionFn || !addDocFn || !serverTimestampFn) {
-                alert("Konfigurasi database belum siap. Silakan coba beberapa saat lagi.");
+            if (!uploadFn) {
+                alert("Konfigurasi pengiriman formulir belum siap. Silakan muat ulang halaman.");
                 return;
             }
 
@@ -1483,89 +1445,64 @@
             const portfolioFile = portfolioInput && portfolioInput.files && portfolioInput.files[0] ? portfolioInput.files[0] : null;
             const resumeFile = resumeInput && resumeInput.files && resumeInput.files[0] ? resumeInput.files[0] : null;
 
-            let avatarUrl = null;
-            let portfolioUrl = null;
-            let resumeUrl = null;
-
-            const nowIso = new Date().toISOString();
-
-            const payload = {
-                basic_info: {
-                    full_name: fullName,
-                    current_role: ROLE_NAME,
-                    avatar_url: null
-                },
-                contact_info: {
-                    address: domicile || null,
-                    campus: campus || null,
-                    whatsapp: whatsappUrl || null,
-                    email: emailValue || null,
-                    instagram: instagramUrl || null,
-                    linkedin: linkedinUrl || null
-                },
-                education: null,
-                profiling: shortDesc ? { short_description: shortDesc } : null,
-                internship: {
-                    mode: mode || null,
-                    position_id: positionId || null,
-                    position_name: positionName || null,
-                    position_category: "internship",
-                    position: positionName || null,
-                    platform: platform || null,
-                    address: domicile || null,
-                    campus: campus || null,
-                    whatsapp: whatsappUrl || null,
-                    email: emailValue || null,
-                    instagram: instagramUrl || null,
-                    linkedin: linkedinUrl || null,
-                    portfolio_url: null,
-                    portfolio_link: portfolioLink || null,
-                    resume_url: null,
-                    experience: experience || null,
-                    choose: chooseText || null,
-                    reason: pickIfAccepted || null,
-                    hope: hopeText || null,
-                    other: applyOther || null,
-                    consent: hasConsent,
-                    role_id: ROLE_ID,
-                    role_name: ROLE_NAME
-                },
-                role_id: ROLE_ID,
-                role_name: ROLE_NAME,
-                recruitment_status: {
-                    current: "screening",
-                    history: [
-                        { status: "screening", date: nowIso }
-                    ]
-                },
-                created_at: serverTimestampFn()
-            };
+            let avatarUrl = "";
+            let portfolioUrl = "";
+            let resumeUrl = "";
 
             try {
                 nextBtn.disabled = true;
                 nextBtn.textContent = "Menyimpan...";
 
-                if (uploadFileToStorageFn) {
-                    if (photoFile) {
-                        avatarUrl = await uploadFileToStorageFn(photoFile, "talent-avatars");
-                        payload.basic_info.avatar_url = avatarUrl || null;
-                    }
-                    if (portfolioFile) {
-                        portfolioUrl = await uploadFileToStorageFn(portfolioFile, "talent-portfolio");
-                        payload.internship.portfolio_url = portfolioUrl || null;
-                    }
-                    if (resumeFile) {
-                        resumeUrl = await uploadFileToStorageFn(resumeFile, "talent-resume");
-                        payload.internship.resume_url = resumeUrl || null;
-                    }
+                if (photoFile) {
+                    avatarUrl = (await uploadFn(photoFile, "avatar")) || "";
+                }
+                if (portfolioFile) {
+                    portfolioUrl = (await uploadFn(portfolioFile, "portfolio")) || "";
+                }
+                if (resumeFile) {
+                    resumeUrl = (await uploadFn(resumeFile, "resume")) || "";
                 }
 
-                if (!payload.basic_info.avatar_url || !payload.internship.resume_url) {
+                if (!avatarUrl || !resumeUrl) {
                     setFormErrorMessage("Attach Foto Pribadi dan Attach Resume atau CV wajib diunggah.");
                     return;
                 }
 
-                await addDocFn(collectionFn(db, "interns_screening"), payload);
+                const submitPayload = {
+                    track: "internship",
+                    fullName: fullName,
+                    email: emailValue || "",
+                    whatsapp: whatsappUrl || "",
+                    domicile: domicile || "",
+                    campus: campus || "",
+                    instagram: instagramUrl || "",
+                    linkedin: linkedinUrl || "",
+                    shortDescription: shortDesc || "",
+                    avatarUrl: avatarUrl,
+                    resumeUrl: resumeUrl,
+                    portfolioUrl: portfolioUrl,
+                    portfolioLink: portfolioLink || "",
+                    positionId: positionId || "",
+                    positionName: positionName || "",
+                    workMode: mode || "",
+                    platform: platform || "",
+                    experience: experience || "",
+                    chooseReason: chooseText || "",
+                    pickReason: pickIfAccepted || "",
+                    hope: hopeText || "",
+                    applyOther: applyOther || "",
+                    consent: hasConsent
+                };
+
+                const submitRes = await fetch(apiBase + "/submit", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(submitPayload)
+                });
+                const submitData = await submitRes.json().catch(() => ({}));
+                if (!submitRes.ok) {
+                    throw new Error(submitData.error || "Gagal mengirim lamaran.");
+                }
 
                 if (formEl) {
                     formEl.reset();
@@ -1576,7 +1513,7 @@
                 showSuccessToast();
             } catch (e) {
                 console.error("Gagal mengirim lamaran", e);
-                alert("Gagal mengirim lamaran. Silakan coba lagi.");
+                alert((e && e.message) ? e.message : "Gagal mengirim lamaran. Silakan coba lagi.");
             } finally {
                 nextBtn.disabled = false;
                 showStep(currentStep);
